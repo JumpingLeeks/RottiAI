@@ -149,8 +149,10 @@ public sealed class Client {
             if(!local&&notify!=null&&account==null)await SignIn(token);
             token.ThrowIfCancellationRequested();
             if(!local&&account!=null&&!dataConsent){
-                if(!Confirm("ChatGPT 플랜 사용량이 차감될 수 있어요.",
-                    "요청과 최근 대화, 도구 정의, 스튜디오 레이어·문구·이미지 이름, 첨부한 이미지, 승인한 폴더의 이미지 목록 및 도구 실행 결과가 OpenAI에 전송됩니다. 개인정보를 포함하지 마세요.\n\n도구 실행은 매번 확인해요. 새 대화를 시작하면 다시 동의할 수 있어요."))return;
+                string privacy=notify==null?
+                    "요청, 최근 대화, 연결한 도구의 설명과 실행 결과를 OpenAI로 보내요. 스튜디오를 연결하면 프로젝트의 레이어와 문구, 이미지 이름도 포함돼요.\n\n새 대화를 시작하면 다시 물어볼게요.":
+                    "요청과 최근 대화, 레이어와 문구, 이미지 이름, 첨부한 이미지, 편집 도구 설명과 실행 결과를 OpenAI로 보내요.\n\n폴더 이미지 목록 공유와 도구 실행은 따로 확인해요. 새 프로젝트를 만들거나 다른 프로젝트를 열면 다시 물어볼게요.";
+                if(!Confirm("ChatGPT 플랜을 사용해 요청을 보낼까요?",privacy+"\n\n개인정보는 입력하지 마세요."))return;
                 dataConsent=true;
             }
             Write(text+(!local&&chat.Attachment!=null?"  ["+chat.Attachment.Text("name")+"]":""),true);
