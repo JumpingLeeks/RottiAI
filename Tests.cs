@@ -48,7 +48,7 @@ static class Tests {
             var log="";
             var c=new Conversation{Server=m,Show=s=>log+=s,Approve=(n,a)=>false};
             await c.Run("/tools",token);
-            Check(log.Contains(studio?"studio_create":"echo"));
+            Check(log.Contains(studio?"레이어":"echo"));
             var action=studio?Json.Encode(new {tool="studio_create",arguments=new {id="sample",kind="text",properties=new {Text="로띠"},durationMs=100}}):
                 Json.Encode(new {tool="echo",arguments=new {text="안녕하세요"}});
             c.Reply=(rules,input,t)=>Task.FromResult(input.Length>(studio?2:1)?"done":action);
@@ -58,7 +58,7 @@ static class Tests {
             await c.Run("create",token);
             Check(count==1&&log.EndsWith("done"));
             if(studio){
-                await c.Run("/read",token);Check(log.Contains("sample"));
+                await c.Run("/read",token);Check(log.Contains("레이어 1개")&&!log.Contains("sample")&&!log.Contains("studio_")&&log.Contains("“로띠” 텍스트 레이어를 추가할게!"));
                 c.Clear();
                 const string image="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
                 c.Attachment=new Map{{"id","bin-id"},{"name","icon.png"},{"png",image}};
@@ -92,6 +92,14 @@ static class Tests {
         if(args.Length>0&&args[0]=="--echo"){Serve();return 0;}
         try{
             Identity();
+            string uuid=Guid.NewGuid().ToString("D");
+            Check(Account.NormalizeHost(uuid)=="urn:uuid:"+uuid);
+            Check(Account.NormalizeHost("urn:uuid:"+uuid)=="urn:uuid:"+uuid);
+            var state=Json.Parse(Json.Encode(new {items=new[]{new {Id="bar01",Name="브레이크 게이지"}}}));
+            var edit=Json.Parse(Json.Encode(new {id="bar01",properties=new {Color="#FFE08830",Width=500}}));
+            Check(Conversation.Describe("studio_update",edit,state,false)=="“브레이크 게이지”의 색상과 크기를 바꿀게!");
+            Check(Conversation.Plain("**bar01** 색상을 바꿨어!","",state)=="“브레이크 게이지” 색상을 바꿨어!");
+            Check(Conversation.Plain("studio_update {revision:4}","확인했어!",state)=="확인했어!");
             var sse="data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\"}\n";
             using(var r=new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(sse))))Check(Account.StreamText(r).Result=="ok");
             Exercise(typeof(Tests).Assembly.Location,false).GetAwaiter().GetResult();

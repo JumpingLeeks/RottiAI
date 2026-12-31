@@ -25,11 +25,26 @@ internal sealed class Account {
     static string Url64(byte[] data){return Convert.ToBase64String(data).TrimEnd('=').Replace('+','-').Replace('/','_');}
     static byte[] Decode(string s){return Convert.FromBase64String(s.Replace('-','+').Replace('_','/').PadRight((s.Length+3)/4*4,'='));}
     static string RandomId(){var b=new byte[32];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);return Url64(b);}
+    internal static string NormalizeHost(string value){
+        const string prefix="urn:uuid:";
+        string id=value.Trim();
+        if(id.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))id=id.Substring(prefix.Length);
+        var guid=Guid.ParseExact(id,"D").ToString("D");
+        if(guid[14]!='4'||!"89ab".Contains(guid[19]))throw new InvalidDataException();
+        return prefix+guid;
+    }
     static string Host(){
         Directory.CreateDirectory(home);
         string path=Path.Combine(home,"host");
-        if(!File.Exists(path))File.WriteAllText(path,Guid.NewGuid().ToString());
-        return Guid.Parse(File.ReadAllText(path)).ToString();
+        using(var gate=new System.Threading.Mutex(false,"Local\\RottiAI.Host")){
+            if(!gate.WaitOne(3000))throw new TimeoutException();
+            try{
+                var previous=File.Exists(path)?File.ReadAllText(path):null;
+                var value=NormalizeHost(previous??Guid.NewGuid().ToString("D"));
+                if(value!=previous)File.WriteAllText(path,value);
+                return value;
+            }finally{gate.ReleaseMutex();}
+        }
     }
     internal static string Verify(string token,Map keys,string client,string nonce){
         var parts=token.Split('.');
@@ -82,6 +97,15 @@ internal sealed class Account {
             }
         }
     }
+    internal static string AuthorizeUrl(string client,string host,string redirect,string nonce,string state,string verifier){
+            var q=HttpUtility.ParseQueryString("");
+            q["client_id"]=client??"dynamic_agent_client";
+            if(client==null)q["agent_name_hint"]="Rotti AI";
+            q["ext_agent_host_id"]=host;q["response_type"]="code";q["redirect_uri"]=redirect;
+            q["scope"]=Scope;q["resource"]=Api;q["nonce"]=nonce;q["state"]=state;q["code_challenge_method"]="S256";
+            using(var sha=SHA256.Create())q["code_challenge"]=Url64(sha.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
+            return Issuer+"/api/accounts/authorize?"+q;
+    }
     internal async Task Login(CancellationToken token){
         string host=Host(),path=Path.Combine(home,"registration"),client=null,subject=null;
         if(File.Exists(path)){
@@ -93,13 +117,7 @@ internal sealed class Account {
         string redirect="http://127.0.0.1:"+((IPEndPoint)listener.LocalEndpoint).Port+"/auth/callback";
         string nonce=RandomId(),state=RandomId(),verifier=RandomId(),callback;
         try{
-            var q=HttpUtility.ParseQueryString("");
-            q["client_id"]=client??"dynamic_agent_client";
-            if(client==null)q["agent_name_hint"]="Rotti AI";
-            q["ext_agent_host_id"]=host;q["response_type"]="code";q["redirect_uri"]=redirect;
-            q["scope"]=Scope;q["resource"]=Api;q["nonce"]=nonce;q["state"]=state;q["code_challenge_method"]="S256";
-            using(var sha=SHA256.Create())q["code_challenge"]=Url64(sha.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Issuer+"/api/accounts/authorize?"+q){UseShellExecute=true});
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AuthorizeUrl(client,host,redirect,nonce,state,verifier)){UseShellExecute=true});
             callback=await Callback(listener,redirect,state,token);
         }finally{listener.Stop();}
         var result=HttpUtility.ParseQueryString(callback);

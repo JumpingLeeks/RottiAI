@@ -64,10 +64,10 @@ public sealed class Client {
             await client.Connect(token);token.ThrowIfCancellationRequested();
             if(path!=null&&!client.Studio)throw new InvalidDataException();
             chat.Server=client;server.Content="MCP 연결 해제";
-            Write(Path.GetFileName(selected)+" 연결됨    도구 "+client.Tools.Count+"개");
+            if(!client.Studio)Write(Path.GetFileName(selected)+" 연결됨    도구 "+client.Tools.Count+"개");
         }catch{client.Dispose();throw;}
     }
-    bool Confirm(string heading,string text){
+    bool Confirm(string heading,string text,string details=null){
         var modal=new Window{Owner=window,Title="Rotti AI",Width=540,Height=350,MinHeight=260,MinWidth=360,Background=ColorOf("#191E27"),
             WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=window.FontFamily};
         var dock=new DockPanel{Margin=new Thickness(18)};
@@ -78,6 +78,11 @@ public sealed class Client {
         var no=ButtonFor("취소");no.IsCancel=true;
         var yes=ButtonFor("허용");yes.Background=ColorOf("#BE491C");yes.Click+=(s,e)=>modal.DialogResult=true;
         bar.Children.Add(no);bar.Children.Add(yes);DockPanel.SetDock(bar,Dock.Bottom);dock.Children.Add(bar);
+        if(details!=null){
+            var detail=new TextBox{Text=details,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=120,Background=ColorOf("#13161C"),Foreground=Brushes.White};
+            var expander=new Expander{Header="실행할 명령 자세히 보기",Content=detail,Foreground=Brushes.White,Margin=new Thickness(0,6,0,6)};
+            DockPanel.SetDock(expander,Dock.Bottom);dock.Children.Add(expander);
+        }
         dock.Children.Add(new TextBox{Text=text,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             Padding=new Thickness(8),Background=ColorOf("#13161C"),Foreground=Brushes.White,BorderThickness=new Thickness(0)});
         return modal.ShowDialog()==true;
@@ -88,13 +93,14 @@ public sealed class Client {
         active=new CancellationTokenSource(TimeSpan.FromMinutes(5));
         foreach(var b in new Control[]{login,server,clear,models,read,send})b.IsEnabled=false;
         stop.Visibility=Visibility.Visible;
-        if(notify!=null){send.Content="중단";send.IsEnabled=true;stop.Visibility=Visibility.Collapsed;}
+        if(notify!=null){send.Content="연결 중";stop.Visibility=Visibility.Collapsed;}
         try{await job(active.Token);}
         catch(Exception ex){
-            if(active.IsCancellationRequested||ex is OperationCanceledException)Write("요청을 중단했어요. 이미 적용된 변경은 유지돼요.");
-            else if(ex is InvalidOperationException)Write(ex.Message);
+            if(active.IsCancellationRequested||ex is OperationCanceledException)Write(Equals(send.Content,"로그인 취소")?"로그인을 취소했어.":"요청을 멈췄어. 이미 적용한 변경은 그대로 뒀어.");
+            else if(ex is InvalidOperationException)Write(ex.Message.StartsWith("도구 실행 중단")?
+                (ex.Message.Contains("stale_revision")?"작업 중에 프로젝트가 바뀌어서 멈췄어. 지금 모습에서 이어갈까?":"편집을 진행할 수 없어서 멈췄어. 현재 프로젝트를 확인해 줘."):ex.Message);
             else if(ex is System.Net.Http.HttpRequestException)Write("OpenAI 연결에 실패했어요. 네트워크와 계정 권한을 확인해 주세요.");
-            else Write("연결 또는 응답을 확인할 수 없어요.  "+ex.GetType().Name);
+            else Write("연결이 끊겼거나 답변을 읽지 못했어. 연결 상태를 확인해 줘.");
             Disconnect();
         }finally{
             if(attachment!=null)attachment.IsEnabled=true;
@@ -112,6 +118,7 @@ public sealed class Client {
         Work(SignIn);
     }
     async Task SignIn(CancellationToken token){
+            if(notify!=null){send.Content="로그인 취소";send.IsEnabled=true;}
             Write("기본 브라우저에서 ChatGPT 플랜 사용을 승인해 주세요.");
             var next=new Account();
             await next.Login(token);
@@ -144,7 +151,7 @@ public sealed class Client {
                 dataConsent=true;
             }
             Write(text+(!local&&chat.Attachment!=null?"  ["+chat.Attachment.Text("name")+"]":""),true);
-            if(!local&&notify!=null)notify("프로젝트를 살펴보고 있어.");
+            if(!local&&notify!=null){send.Content="중단";send.IsEnabled=true;notify("프로젝트를 살펴보고 있어.");}
             if(typed&&prompt.Text.Trim()==text&&(local||account!=null))prompt.Clear();
             await chat.Run(text,token);
             if(!local)RemoveAttachment();
@@ -154,6 +161,12 @@ public sealed class Client {
         var client=new Client(owner,panel,input,submit,toggle,serverPath,enabled);
         client.arguments=args;
         client.notify=assistant;
+        if(Environment.GetEnvironmentVariable("ROTTI_AI_LOGIN_ON_OPEN")=="1"){
+            Environment.SetEnvironmentVariable("ROTTI_AI_LOGIN_ON_OPEN",null);
+            EventHandler first=null;
+            first=(s,e)=>{owner.ContentRendered-=first;client.Login();};
+            owner.ContentRendered+=first;
+        }
         client.chat.Assets=assets;
         client.attachment=attach;
         client.actions.Children.Remove(client.models);
@@ -176,7 +189,7 @@ public sealed class Client {
                 var item=new MenuItem{Header=caption,IsEnabled=client.active==null};
                 item.Click+=(o,x)=>click();list.Items.Add(item);
             };
-            add("프로젝트 확인",()=>client.Submit("/read",false));
+
             if(client.account!=null)add("로그아웃",client.Login);
             else add("Continue with ChatGPT",client.Login);
             list.IsOpen=true;
@@ -192,7 +205,8 @@ public sealed class Client {
     Client(Window owner,Panel host,TextBox box,Button submit,Button toggle,string bundled,Func<bool> permission){
         window=owner;prompt=box;send=submit;selected=path=bundled;allowed=permission;
         chat.Show=s=>Write(s);
-        chat.Approve=(name,args)=>Confirm("도구 실행을 허용할까요?    "+name,Path.GetFileName(selected)+"\n\n"+args+
+        chat.Approve=(name,args)=>chat.Server!=null&&chat.Server.Studio?
+            Confirm("이대로 진행할까?",chat.Plan+(account==null?"":"\n\n실행 결과는 ChatGPT에도 전달돼."),name+"\n"+args):Confirm("도구 실행을 허용할까요?    "+name,Path.GetFileName(selected)+"\n\n"+args+
             (account!=null?"\n\nAI 요청 중에는 실행 결과도 모델에 전달됩니다.":""));
         var body=new DockPanel{Background=ColorOf("#191E27"),Margin=new Thickness(4)};
         host.Children.Add(body);
@@ -205,7 +219,7 @@ public sealed class Client {
         clear=Action("새 대화",Reset);
         stop=Action("중단",()=>{if(active!=null)active.Cancel();});stop.Visibility=Visibility.Collapsed;
         transcript.Content=messages;body.Children.Add(transcript);
-        if(toggle!=null)toggle.Click+=(s,e)=>host.Visibility=host.IsVisible?Visibility.Collapsed:Visibility.Visible;
+        if(toggle!=null&&bundled==null)toggle.Click+=(s,e)=>host.Visibility=host.IsVisible?Visibility.Collapsed:Visibility.Visible;
         Action go=()=>{if(notify==null)host.Visibility=Visibility.Visible;Submit(prompt.Text.Trim(),true);};
         send.Click+=(s,e)=>{if(active!=null)active.Cancel();else go();};
         prompt.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Enter&&Keyboard.Modifiers==ModifierKeys.None&&!e.ImeProcessedKey.Equals(Key.Enter)){e.Handled=true;go();}};
