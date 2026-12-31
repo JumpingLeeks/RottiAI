@@ -27,9 +27,10 @@ public sealed class Client {
     Action<string> notify;
     Action<string> nameChanged;
     Button attachment;
+    object idleIcon;
     void RemoveAttachment(){
         chat.Attachment=null;
-        if(attachment!=null){attachment.Content="＋";attachment.ToolTip="이미지 첨부";}
+        if(attachment!=null){attachment.Content=idleIcon;attachment.ToolTip="이미지 첨부";}
     }
     string selected,arguments="";
     Account account;
@@ -141,12 +142,19 @@ public sealed class Client {
         Work(Connect);
     }
     void Submit(string text,bool typed){
-        if(active!=null||String.IsNullOrWhiteSpace(text))return;
+        if(active!=null)return;
+        bool photoOnly=String.IsNullOrWhiteSpace(text)&&chat.Attachment!=null;
+        if(photoOnly)text="첨부한 이미지를 살펴보고 이 프로젝트에 어떻게 활용할 수 있을지 알려 줘.";
+        if(String.IsNullOrWhiteSpace(text))return;
         Work(async token=>{
             if(text=="/read"&&selected==null)throw new InvalidOperationException("스튜디오 MCP 서버를 먼저 선택해 주세요.");
             await Connect(token);
             bool local=text=="/tools"||text=="/read"||text.StartsWith("/call ",StringComparison.Ordinal);
-            if(!local&&notify!=null&&account==null)await SignIn(token);
+            if(!local&&notify!=null&&account==null){
+                prompt.IsReadOnly=true;
+                try{await SignIn(token);}
+                finally{prompt.IsReadOnly=false;}
+            }
             token.ThrowIfCancellationRequested();
             if(!local&&account!=null&&!dataConsent){
                 string privacy=notify==null?
@@ -155,10 +163,15 @@ public sealed class Client {
                 if(!Confirm("ChatGPT 플랜을 사용해 요청을 보낼까요?",privacy+"\n\n개인정보는 입력하지 마세요."))return;
                 dataConsent=true;
             }
-            Write(text+(!local&&chat.Attachment!=null?"  ["+chat.Attachment.Text("name")+"]":""),true);
+            Write((photoOnly?"이미지 첨부":text)+(!local&&chat.Attachment!=null?"  ["+chat.Attachment.Text("name")+"]":""),true);
             if(!local&&notify!=null){send.Content="중단";send.IsEnabled=true;notify("프로젝트를 살펴보고 있어.");}
-            if(typed&&prompt.Text.Trim()==text&&(local||account!=null))prompt.Clear();
-            await chat.Run(text,token);
+            bool tookInput=typed&&prompt.Text.Trim()==text&&(local||account!=null);
+            if(tookInput)prompt.Clear();
+            try{await chat.Run(text,token);}
+            catch{
+                if(tookInput&&!token.IsCancellationRequested&&prompt.Text.Length==0)prompt.Text=text;
+                throw;
+            }
             if(!local)RemoveAttachment();
         });
     }
@@ -176,7 +189,7 @@ public sealed class Client {
             owner.ContentRendered+=first;
         }
         client.chat.Assets=assets;
-        client.attachment=attach;
+        client.attachment=attach;client.idleIcon=attach.Content;
         client.actions.Children.Remove(client.models);
         client.models=selector;
         selector.SelectionChanged+=(s,e)=>{if(client.account!=null&&selector.SelectedValue!=null)client.account.Model=(string)selector.SelectedValue;};
