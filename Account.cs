@@ -24,7 +24,7 @@ internal sealed class Account {
     // Agent display metadata is optional. A profile name or email is never an agent label.
     internal static string AgentLabel(Map source){
         string name=(source.Text("agent_name")??"").Trim();
-        if(name.Length<1||name.Length>24||!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[\p{L}\p{M}\p{N} ._\-]+\z"))return null;
+        if(name.Length<1||name.Length>24||!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[\p{L}\p{M}\p{N} !！._\-]+\z"))return null;
         return name;
     }
     internal readonly Dictionary<string,string> Models=new Dictionary<string,string>();

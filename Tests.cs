@@ -95,6 +95,7 @@ static class Tests {
         try{
             Identity();
             Check(Account.AgentLabel(new Map{{"name","이름"},{"email","private@example.org"}})==null);
+            Check(Account.AgentLabel(new Map{{"agent_name","로뛰!"}})=="로뛰!");
             Check(Account.AgentLabel(new Map{{"agent_name","별빛"}})=="별빛");
             Check(Account.AgentLabel(new Map{{"agent_name","x@y.example"}})==null);
             string uuid=Guid.NewGuid().ToString("D");
