@@ -57,7 +57,33 @@ static class Tests {
             c.Approve=(n,a)=>{count++;return true;};
             await c.Run("create",token);
             Check(count==1&&log.EndsWith("done"));
-            if(studio){await c.Run("/read",token);Check(log.Contains("sample"));}
+            if(studio){
+                await c.Run("/read",token);Check(log.Contains("sample"));
+                c.Clear();
+                const string image="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+                c.Attachment=new Map{{"id","bin-id"},{"name","icon.png"},{"png",image}};
+                int reads=0,step=0;
+                c.Assets=k=>{
+                    if(k=="list")return "[{\"name\":\"asset.png\",\"key\":\"file:test\"}]";
+                    Check(k=="file:test");reads++;
+                    return Json.Encode(new {id="asset-id",name="asset.png",png=image});
+                };
+                c.Reply=(rules,ctx,t)=>{
+                    var body=Json.Encode(ctx);
+                    Check(body.Contains("asset.png"));
+                    if(step<2)Check(body.Contains("input_image")&&body.Contains(image));
+                    else Check(!body.Contains(image));
+                    step++;
+                    return Task.FromResult(step==1?Json.Encode(new {tool="project_image",arguments=new {key="file:test"}}):"ok");
+                };
+                await c.Run("use image",token);
+                c.Attachment=null;
+                await c.Run("continue",token);
+                Check(step==3&&reads==1);
+                c.Reply=(rules,ctx,t)=>Task.FromResult(Json.Encode(new {tool="project_image",arguments=new {key="file:missing"}}));
+                try{await c.Run("bad key",token);throw new Exception();}catch(InvalidOperationException){}
+                Check(reads==1);
+            }
             else {await c.Run("/call echo "+Json.Encode(new {text="한글"}),token);Check(log.EndsWith("한글"));}
             try{await c.Run("/call missing {}",token);throw new Exception();}catch(InvalidOperationException){}
         }
