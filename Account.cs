@@ -16,11 +16,17 @@ namespace RottiAI {
 internal sealed class Account {
     const string Issuer="https://auth.openai.com", Api="https://api.openai.com/v1";
     const string Scope="openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-    static readonly HttpClient http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){
+    static readonly HttpClient http=new HttpClient(new HttpClientHandler{SslProtocols=System.Security.Authentication.SslProtocols.Tls12,AllowAutoRedirect=false,UseCookies=false}){
         Timeout=TimeSpan.FromMinutes(2),MaxResponseContentBufferSize=8388608};
     static readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RottiAI");
     string bearer;
-    internal string Model;
+    internal string Model,AgentName;
+    // Agent display metadata is optional. A profile name or email is never an agent label.
+    internal static string AgentLabel(Map source){
+        string name=(source.Text("agent_name")??"").Trim();
+        if(name.Length<1||name.Length>24||!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[\p{L}\p{M}\p{N} ._\-]+\z"))return null;
+        return name;
+    }
     internal readonly Dictionary<string,string> Models=new Dictionary<string,string>();
     static string Url64(byte[] data){return Convert.ToBase64String(data).TrimEnd('=').Replace('+','-').Replace('/','_');}
     static byte[] Decode(string s){return Convert.FromBase64String(s.Replace('-','+').Replace('_','/').PadRight((s.Length+3)/4*4,'='));}
@@ -47,27 +53,39 @@ internal sealed class Account {
         }
     }
     internal static string Verify(string token,Map keys,string client,string nonce){
+        if(String.IsNullOrWhiteSpace(token))throw new InvalidDataException("ID 토큰 누락");
         var parts=token.Split('.');
-        if(parts.Length!=3)throw new InvalidDataException();
+        if(parts.Length!=3)throw new InvalidDataException("토큰 형식");
         var header=Json.Parse(Encoding.UTF8.GetString(Decode(parts[0])));
-        if(header.Text("alg")!="RS256"||String.IsNullOrEmpty(header.Text("kid")))throw new InvalidDataException();
-        var key=keys.Rows("keys").Single(k=>k.Text("kid")==header.Text("kid")&&k.Text("kty")=="RSA"&&
+        if(header.Text("alg")!="RS256"||String.IsNullOrEmpty(header.Text("kid")))throw new InvalidDataException("서명 형식");
+        var key=keys.Rows("keys").SingleOrDefault(k=>k.Text("kid")==header.Text("kid")&&k.Text("kty")=="RSA"&&
             (k.Text("use")??"sig")=="sig"&&(k.Text("alg")??"RS256")=="RS256");
+        if(key==null)throw new InvalidDataException("공개키 선택");
         using(var rsa=new RSACryptoServiceProvider(new CspParameters(24){Flags=CspProviderFlags.CreateEphemeralKey})){
             rsa.PersistKeyInCsp=false;
             rsa.ImportParameters(new RSAParameters{Modulus=Decode(key.Text("n")),Exponent=Decode(key.Text("e"))});
-            if(!rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0]+"."+parts[1]),"SHA256",Decode(parts[2])))throw new InvalidDataException();
+            if(!rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0]+"."+parts[1]),"SHA256",Decode(parts[2])))throw new InvalidDataException("서명 불일치");
         }
         var body=Json.Parse(Encoding.UTF8.GetString(Decode(parts[1])));
         double now=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds;
-        if(body.Text("iss")!=Issuer||body.Text("aud")!=client||body.Text("nonce")!=nonce||
-           Convert.ToDouble(body["exp"])<=now||Convert.ToDouble(body["iat"])>now+90||
-           String.IsNullOrWhiteSpace(body.Text("sub")))throw new InvalidDataException();
+        if(body.Text("iss")!=Issuer)throw new InvalidDataException("발급처");
+        object aud;
+        if(!body.TryGetValue("aud",out aud))throw new InvalidDataException("수신자 누락");
+        var ids=aud as object[]??new object[]{aud};
+        if(ids.Length!=1||!Equals(ids[0],client))throw new InvalidDataException("수신 앱");
+        if(body.ContainsKey("azp")&&body.Text("azp")!=client)throw new InvalidDataException("승인 앱");
+        if(body.Text("nonce")!=nonce)throw new InvalidDataException(body.ContainsKey("nonce")?"일회용 값 불일치":"일회용 값 누락");
+        if(!body.ContainsKey("exp")||Convert.ToDouble(body["exp"])<=now)throw new InvalidDataException("만료 시각");
+        if(!body.ContainsKey("iat")||Convert.ToDouble(body["iat"])>now+90)throw new InvalidDataException("발급 시각");
+        if(String.IsNullOrWhiteSpace(body.Text("sub")))throw new InvalidDataException("계정 식별자");
         return body.Text("sub");
     }
     static async Task<Map> Fetch(HttpRequestMessage msg,CancellationToken token){
         using(msg)using(var response=await http.SendAsync(msg,token)){
-            response.EnsureSuccessStatusCode();
+            if(!response.IsSuccessStatusCode){
+                string phase=msg.Method==HttpMethod.Post?"로그인 코드 교환":msg.RequestUri.AbsolutePath.EndsWith("models")?"모델 목록 조회":"로그인 서명 확인";
+                throw new InvalidOperationException(phase+" 단계에서 연결이 거절됐어. (HTTP "+(int)response.StatusCode+")");
+            }
             return Json.Parse(await response.Content.ReadAsStringAsync());
         }
     }
@@ -110,7 +128,7 @@ internal sealed class Account {
         string host=Host(),path=Path.Combine(home,"registration"),client=null,subject=null;
         if(File.Exists(path)){
             var prior=Json.Parse(Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser)));
-            client=prior.Text("client");subject=prior.Text("subject");
+            client=prior.Text("client");subject=prior.Text("subject");AgentName=AgentLabel(prior);
         }
         var listener=new TcpListener(IPAddress.Loopback,0);
         listener.ExclusiveAddressUse=true;listener.Start();
@@ -127,9 +145,14 @@ internal sealed class Account {
             Content=new FormUrlEncodedContent(new Dictionary<string,string>{{"grant_type","authorization_code"},{"client_id",issued},
                 {"code",result["code"]},{"code_verifier",verifier},{"redirect_uri",redirect},{"resource",Api}})},token);
         var keys=await Fetch(new HttpRequestMessage(HttpMethod.Get,Issuer+"/.well-known/jwks.json"),token);
-        var sub=Verify(data.Text("id_token"),keys,issued,nonce);
+        string sub;
+        try{sub=Verify(data.Text("id_token"),keys,issued,nonce);}
+        catch(InvalidDataException e){throw new InvalidOperationException("로그인 검증 실패 ("+e.Message+")");}
+        catch(Exception e){throw new InvalidOperationException("로그인 검증 실패 (응답 해석 "+e.GetType().Name+")");}
         if(subject!=null&&sub!=subject)throw new InvalidDataException();
-        File.WriteAllBytes(path,ProtectedData.Protect(Encoding.UTF8.GetBytes(Json.Encode(new {client=issued,subject=sub})),null,DataProtectionScope.CurrentUser));
+        var verifiedClaims=Json.Parse(Encoding.UTF8.GetString(Decode(data.Text("id_token").Split('.')[1])));
+        AgentName=AgentLabel(data)??AgentLabel(verifiedClaims)??AgentName;
+        File.WriteAllBytes(path,ProtectedData.Protect(Encoding.UTF8.GetBytes(Json.Encode(new {client=issued,subject=sub,agent_name=AgentName})),null,DataProtectionScope.CurrentUser));
         if(!(data.Text("scope")??"").Split(' ').Contains("chatgpt.tokens.use.direct"))
             throw new InvalidOperationException("ChatGPT 플랜 사용 권한을 허용해 주세요.");
         bearer=data.Text("access_token");

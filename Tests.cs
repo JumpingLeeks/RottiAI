@@ -36,6 +36,8 @@ static class Tests {
             var data=head+"."+body;
             string jwt=data+"."+B64(key.SignData(Encoding.ASCII.GetBytes(data),"SHA256"));
             Check(Account.Verify(jwt,keys,"c","n")=="s");
+            var array=head+"."+B64(Encoding.UTF8.GetBytes(Json.Encode(new {iss="https://auth.openai.com",exp=4102444800L,iat=1700000000,aud=new[]{"c"},nonce="n",sub="s"})));
+            Check(Account.Verify(array+"."+B64(key.SignData(Encoding.ASCII.GetBytes(array),"SHA256")),keys,"c","n")=="s");
             try{Account.Verify(jwt,keys,"c","wrong");throw new Exception();}catch(InvalidDataException){}
             try{Account.Verify(jwt,keys,"wrong","n");throw new Exception();}catch(InvalidDataException){}
         }
@@ -92,6 +94,9 @@ static class Tests {
         if(args.Length>0&&args[0]=="--echo"){Serve();return 0;}
         try{
             Identity();
+            Check(Account.AgentLabel(new Map{{"name","이름"},{"email","private@example.org"}})==null);
+            Check(Account.AgentLabel(new Map{{"agent_name","별빛"}})=="별빛");
+            Check(Account.AgentLabel(new Map{{"agent_name","x@y.example"}})==null);
             string uuid=Guid.NewGuid().ToString("D");
             Check(Account.NormalizeHost(uuid)=="urn:uuid:"+uuid);
             Check(Account.NormalizeHost("urn:uuid:"+uuid)=="urn:uuid:"+uuid);

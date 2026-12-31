@@ -25,6 +25,7 @@ public sealed class Client {
     CancellationTokenSource active;
     bool dataConsent,closed;
     Action<string> notify;
+    Action<string> nameChanged;
     Button attachment;
     void RemoveAttachment(){
         chat.Attachment=null;
@@ -112,6 +113,7 @@ public sealed class Client {
     }
     void Login(){
         if(account!=null){
+            if(nameChanged!=null)nameChanged(null);
             account=null;chat.Reply=null;models.ItemsSource=null;models.Visibility=Visibility.Collapsed;
             login.Content="Continue with ChatGPT";Reset();Write("로그아웃했어요.");return;
         }
@@ -124,6 +126,7 @@ public sealed class Client {
             await next.Login(token);
             token.ThrowIfCancellationRequested();
             account=next;chat.Reply=next.Respond;
+            if(nameChanged!=null)nameChanged(next.AgentName);
             models.DisplayMemberPath="Value";models.SelectedValuePath="Key";models.ItemsSource=next.Models;models.SelectedIndex=0;
             models.Visibility=Visibility.Visible;login.Content="로그아웃";Write("ChatGPT 플랜 연결됨");
     }
@@ -158,9 +161,12 @@ public sealed class Client {
         });
     }
     public static Action AttachEmbedded(Window owner,Panel panel,TextBox input,Button submit,Button toggle,Button menu,Button attach,ComboBox selector,string serverPath,string args,Func<bool> enabled,Action<string> assistant,Func<string,string> assets){
+        return AttachNamed(owner,panel,input,submit,toggle,menu,attach,selector,serverPath,args,enabled,assistant,assets,null);
+    }
+    public static Action AttachNamed(Window owner,Panel panel,TextBox input,Button submit,Button toggle,Button menu,Button attach,ComboBox selector,string serverPath,string args,Func<bool> enabled,Action<string> assistant,Func<string,string> assets,Action<string> displayName){
         var client=new Client(owner,panel,input,submit,toggle,serverPath,enabled);
         client.arguments=args;
-        client.notify=assistant;
+        client.notify=assistant;client.nameChanged=displayName;
         if(Environment.GetEnvironmentVariable("ROTTI_AI_LOGIN_ON_OPEN")=="1"){
             Environment.SetEnvironmentVariable("ROTTI_AI_LOGIN_ON_OPEN",null);
             EventHandler first=null;
@@ -192,6 +198,8 @@ public sealed class Client {
 
             if(client.account!=null)add("로그아웃",client.Login);
             else add("Continue with ChatGPT",client.Login);
+            var extend=menu.Tag as Action<ContextMenu>;
+            if(extend!=null)extend(list);
             list.IsOpen=true;
         };
         return ()=>{
